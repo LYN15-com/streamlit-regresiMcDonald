@@ -12,7 +12,8 @@ from sklearn.metrics import (mean_absolute_error, mean_squared_error,
 # ---------------- Konfigurasi halaman ----------------
 st.set_page_config(page_title="Prediksi Kalori McDonald's", page_icon="🍔", layout="wide")
 
-FEATURES = ['Total Fat', 'Carbohydrates', 'Protein']
+FEATURES = ['Total Fat', 'Saturated Fat', 'Cholesterol', 'Sodium',
+            'Carbohydrates', 'Dietary Fiber', 'Sugars', 'Protein']
 TARGET = 'Calories'
 
 
@@ -20,7 +21,9 @@ TARGET = 'Calories'
 @st.cache_data
 def load_data(file):
     data = pd.read_csv(file)
-    return data.dropna(subset=FEATURES + [TARGET]).copy()
+    data = data.dropna(subset=FEATURES + [TARGET])
+    # Menu 0 kalori dibuang (sama seperti di notebook), agar MAPE bisa dihitung
+    return data[data[TARGET] > 0].reset_index(drop=True)
 
 
 @st.cache_resource
@@ -35,13 +38,12 @@ def train_model(data):
 
 
 def hitung_metrik(y_true, y_pred):
-    mask = y_true > 0  # MAPE tidak bisa dihitung jika nilai aktual = 0
     return {
         'MAE': mean_absolute_error(y_true, y_pred),
         'MSE': mean_squared_error(y_true, y_pred),
         'RMSE': np.sqrt(mean_squared_error(y_true, y_pred)),
         'R2': r2_score(y_true, y_pred),
-        'MAPE (%)': mean_absolute_percentage_error(y_true[mask], y_pred[mask]) * 100,
+        'MAPE (%)': mean_absolute_percentage_error(y_true, y_pred) * 100,
     }
 
 
@@ -66,37 +68,31 @@ tab1, tab2, tab3 = st.tabs(["Prediksi", "Evaluasi Model", "Data"])
 
 # ---------------- Tab 1: Prediksi ----------------
 with tab1:
-    st.subheader("Prediksi kalori dari kandungan gizi")
-    st.write("Masukkan kandungan gizi secara manual, atau pilih menu dari dataset untuk mengisi nilainya otomatis.")
+    st.subheader("Cari menu, lihat prediksi kalorinya")
+    st.write("Pilih atau ketik nama menu. Model akan memprediksi kalori dari kandungan gizi menu tersebut.")
 
-    pilihan = st.selectbox("Pilih menu (opsional)",
-                           ['(Input manual)'] + sorted(data['Item'].unique().tolist()))
+    menu = st.selectbox("Nama menu", sorted(data['Item'].tolist()), index=None,
+                        placeholder="Ketik nama menu, misalnya Big Mac")
 
-    if pilihan == '(Input manual)':
-        nilai = {'Total Fat': 20.0, 'Carbohydrates': 40.0, 'Protein': 15.0}
-        kalori_asli = None
+    if menu is None:
+        st.info("Belum ada menu yang dipilih.")
     else:
-        baris = data[data['Item'] == pilihan].iloc[0]
-        nilai = {f: float(baris[f]) for f in FEATURES}
-        kalori_asli = float(baris[TARGET])
+        baris = data[data['Item'] == menu].iloc[0]
+        hasil = float(model.predict(baris[FEATURES].to_frame().T.astype(float))[0])
+        asli = float(baris[TARGET])
 
-    c1, c2, c3 = st.columns(3)
-    lemak = c1.number_input("Total Fat (gram)", min_value=0.0, max_value=200.0,
-                            value=nilai['Total Fat'], step=1.0, key=f"fat_{pilihan}")
-    karbo = c2.number_input("Carbohydrates (gram)", min_value=0.0, max_value=300.0,
-                            value=nilai['Carbohydrates'], step=1.0, key=f"carb_{pilihan}")
-    protein = c3.number_input("Protein (gram)", min_value=0.0, max_value=150.0,
-                              value=nilai['Protein'], step=1.0, key=f"prot_{pilihan}")
-
-    if st.button("Prediksi kalori", type="primary"):
-        input_df = pd.DataFrame([{'Total Fat': lemak, 'Carbohydrates': karbo, 'Protein': protein}])
-        hasil = float(model.predict(input_df)[0])
-
-        m1, m2 = st.columns(2)
+        m1, m2, m3 = st.columns(3)
         m1.metric("Prediksi kalori", f"{hasil:,.1f} kkal")
-        if kalori_asli is not None:
-            m2.metric("Kalori asli di dataset", f"{kalori_asli:,.0f} kkal",
-                      delta=f"selisih {hasil - kalori_asli:+.1f} kkal", delta_color="off")
+        m2.metric("Kalori asli di dataset", f"{asli:,.0f} kkal")
+        m3.metric("Selisih", f"{hasil - asli:+.1f} kkal")
+
+        st.write(f"**Kategori:** {baris['Category']}")
+        st.write("**Kandungan gizi yang dipakai model**")
+        st.dataframe(baris[FEATURES].astype(float).to_frame('Nilai').T, hide_index=True)
+
+        kelompok = "data uji (tidak dilihat model saat dilatih)" if baris.name in X_test.index \
+            else "data latih (dipakai saat model dilatih)"
+        st.caption(f"Menu ini termasuk {kelompok}.")
 
     st.info("Catatan: model ini hanya menghitung hubungan statistik antara zat gizi dan kalori. "
             "Hasilnya bukan penilaian sehat atau tidaknya sebuah menu.")
@@ -129,7 +125,7 @@ with tab2:
         st.pyplot(fig)
     with col_b:
         koef = pd.DataFrame({'Fitur': FEATURES, 'Koefisien': model.coef_}).set_index('Fitur')
-        st.write("**Koefisien model** (tambahan kkal untuk setiap +1 gram)")
+        st.write("**Koefisien model** (tambahan kkal untuk setiap +1 satuan)")
         st.bar_chart(koef)
         st.write(f"Intercept: {model.intercept_:.2f}")
 
@@ -144,7 +140,7 @@ with tab3:
     st.bar_chart(data['Category'].value_counts())
 
     st.write("**Korelasi fitur dengan kalori**")
-    fig2, ax2 = plt.subplots(figsize=(6, 4))
+    fig2, ax2 = plt.subplots(figsize=(8, 5))
     sns.heatmap(data[FEATURES + [TARGET]].corr(), annot=True, fmt='.2f', cmap='coolwarm', ax=ax2)
     st.pyplot(fig2)
 
